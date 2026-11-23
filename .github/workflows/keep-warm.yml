@@ -5,11 +5,13 @@ name: Keep services warm
 # sleeps a service after ~15 idle minutes, and waking the face service takes
 # 20-60s — which is what makes the first scan of the day slow).
 #
-# Office hours are 9:00-19:00 IST, Monday to Saturday. GitHub cron runs in
-# UTC and IST is UTC+5:30, so "3-13 UTC" is 08:30-19:20 IST (starting half an
-# hour early so both are already warm at 9:00). Pinging only in office hours,
-# not around the clock, keeps two always-on services inside Render's ~750
-# free instance hours a month (~570 used this way).
+# Pings run 8:25-19:30 IST, Monday to Saturday, every 10 minutes (8:25, 8:35,
+# ... 19:25, then a last one at 19:30). GitHub cron runs in UTC and IST is
+# UTC+5:30, so that is 02:55-14:00 UTC, split over three cron lines because
+# the odd start and end can't be written as one hour range. Pinging only
+# in these hours, not around the clock, keeps two always-on services inside
+# Render's ~750 free instance hours a month (~620 used this way, counting
+# the ~15 idle minutes before Render sleeps a service after the last ping).
 #
 # Needs FACE_SERVICE_URL set as a repo secret (Settings → Secrets and
 # variables → Actions): https://discipline-broking-face-service.onrender.com
@@ -23,7 +25,9 @@ name: Keep services warm
 
 on:
   schedule:
-    - cron: "*/10 3-13 * * 1-6"
+    - cron: "55 2 * * 1-6" # 02:55 UTC = 08:25 IST
+    - cron: "5-55/10 3-13 * * 1-6" # 03:05-13:55 UTC = 08:35-19:25 IST
+    - cron: "0 14 * * 1-6" # 14:00 UTC = 19:30 IST
   workflow_dispatch: {} # lets you trigger a ping manually from the Actions tab, for testing
 
 jobs:

@@ -151,6 +151,7 @@ func (h *Handlers) checkLiveCapture(c *gin.Context, imageBytes []byte, filename 
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": faceErr.Message})
 			return nil, false
 		}
+		slog.Error("face service call failed", "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "face service unavailable"})
 		return nil, false
 	}
@@ -165,6 +166,7 @@ func (h *Handlers) FaceWarmup(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 100*time.Second)
 	defer cancel()
 	if err := h.client.Warm(ctx); err != nil {
+		slog.Error("face service warm-up failed", "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "face service unavailable"})
 		return
 	}

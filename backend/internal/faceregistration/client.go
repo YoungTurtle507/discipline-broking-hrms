@@ -8,8 +8,29 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 )
+
+// retryDelay is how long to wait before the next attempt after a refusal or
+// a failure. A 429 ("too many requests", seen from the host's edge in front of
+// the face service) says how long to back off in Retry-After when it can, and
+// otherwise gets a growing pause so polling doesn't keep feeding the limit.
+func retryDelay(resp *http.Response, attempt int) time.Duration {
+	if resp != nil {
+		if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
+			if secs > 15 {
+				secs = 15
+			}
+			return time.Duration(secs) * time.Second
+		}
+	}
+	d := time.Duration(3+attempt*2) * time.Second
+	if d > 10*time.Second {
+		d = 10 * time.Second
+	}
+	return d
+}
 
 // Client talks to the Python face service for the live-capture check
 // (detection + liveness + anti-spoofing). It no longer performs face
@@ -33,7 +54,7 @@ func NewClient(baseURL string) *Client {
 // to wake the service before a scan is actually submitted.
 func (c *Client) Warm(ctx context.Context) error {
 	var lastErr error
-	for {
+	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/health", nil)
 		if err != nil {
 			return err
@@ -51,7 +72,7 @@ func (c *Client) Warm(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("face service did not wake up: %w", lastErr)
-		case <-time.After(3 * time.Second):
+		case <-time.After(retryDelay(resp, attempt)):
 		}
 	}
 }
@@ -85,23 +106,34 @@ func (c *Client) VerifyCapture(imageBytes []byte, filename string) (*CaptureResu
 	payload := body.Bytes()
 	contentType := writer.FormDataContentType()
 
-	// One retry for transient failures only (connection error, or the host's
-	// proxy answering 502/503/504 while the service is mid-wake). A real
-	// rejection from the service itself (422 etc.) is final and never retried.
+	// Retries for transient failures only: a connection error, the host's
+	// proxy answering 502/503/504 while the service is mid-wake, or a 429 from
+	// the host's edge. A real rejection from the service itself (422 etc.) is
+	// final and never retried.
 	var respBody []byte
 	var status int
-	for attempt := 0; attempt < 2; attempt++ {
-		respBody, status, err = c.post(payload, contentType)
-		transient := err != nil || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+	var header http.Header
+	const maxAttempts = 4
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		respBody, status, header, err = c.post(payload, contentType)
+		tooMany := err == nil && status == http.StatusTooManyRequests
+		transient := err != nil || tooMany || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
 		if !transient {
 			break
 		}
-		if attempt == 0 {
-			time.Sleep(2 * time.Second)
+		if attempt < maxAttempts-1 {
+			delay := 2 * time.Second
+			if tooMany {
+				delay = retryDelay(&http.Response{Header: header}, attempt)
+			}
+			time.Sleep(delay)
 		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("face service unreachable: %w", err)
+	}
+	if status == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("face service rate limited (429) after retries")
 	}
 
 	if status != http.StatusOK {
@@ -123,22 +155,22 @@ func (c *Client) VerifyCapture(imageBytes []byte, filename string) (*CaptureResu
 	return &result, nil
 }
 
-func (c *Client) post(payload []byte, contentType string) ([]byte, int, error) {
+func (c *Client) post(payload []byte, contentType string) ([]byte, int, http.Header, error) {
 	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/verify-capture", bytes.NewReader(payload))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	return respBody, resp.StatusCode, nil
+	return respBody, resp.StatusCode, resp.Header, nil
 }

@@ -1,0 +1,39 @@
+# Backend and face service in one container, for hosting that sleeps idle
+# services (Render's free tier). Run as two separate services, the backend
+# reached the face service through its public URL, and the host's edge
+# answered those calls with 429 "too many requests" for minutes at a time —
+# that was the "face service unavailable" error. Together, the backend talks
+# to the face service on localhost, with no edge in between, and there is
+# only one service to wake up instead of two.
+#
+# Build from the repo root:  docker build -f Dockerfile.combined .
+
+FROM golang:1-alpine AS builder
+WORKDIR /app
+# Trust a local network's TLS-inspecting cert if present (dev-only, gitignored).
+# Silently no-ops on machines/environments without this file.
+COPY backend/corporate-ca.crt.loca[l] /usr/local/share/ca-certificates/corporate-ca.crt
+RUN [ -s /usr/local/share/ca-certificates/corporate-ca.crt ] && update-ca-certificates || true
+COPY backend/ .
+RUN go mod tidy
+RUN CGO_ENABLED=0 GOOS=linux go build -o /app/bin/server ./cmd/server
+
+FROM python:3.12-slim
+WORKDIR /app
+
+# Trust a local network's TLS-inspecting cert if present (dev-only, gitignored).
+# Silently no-ops on machines/environments without this file.
+COPY backend/corporate-ca.crt.loca[l] /usr/local/share/ca-certificates/corporate-ca.crt
+RUN [ -s /usr/local/share/ca-certificates/corporate-ca.crt ] && update-ca-certificates || true
+ENV PIP_CERT=/etc/ssl/certs/ca-certificates.crt
+
+COPY face-service/requirements.txt face-service/requirements.txt
+RUN pip install --no-cache-dir -r face-service/requirements.txt
+
+COPY face-service/api face-service/api
+COPY face-service/models face-service/models
+COPY --from=builder /app/bin/server ./server
+COPY deploy/start-combined.sh ./start-combined.sh
+
+EXPOSE 8080
+CMD ["sh", "./start-combined.sh"]

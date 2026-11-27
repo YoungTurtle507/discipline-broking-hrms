@@ -1,0 +1,16 @@
+# Used only by Dockerfile.combined (repo-root build context).
+**/venv
+**/node_modules
+**/.next
+**/__pycache__
+**/*.log
+.git
+frontend
+backups
+logs
+backend/storage
+face-service/storage
+face-service/vendor
+*.txt
+!face-service/requirements.txt
+*.png

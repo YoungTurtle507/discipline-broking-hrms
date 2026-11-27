@@ -1,21 +1,17 @@
-name: Keep services warm
+name: Keep backend warm
 
-# Pings the deployed face-recognition service and the backend every 10
-# minutes during office hours so neither goes to sleep (Render's free tier
-# sleeps a service after ~15 idle minutes, and waking the face service takes
-# 20-60s — which is what makes the first scan of the day slow).
+# Pings the deployed backend every 10 minutes during office hours so it
+# doesn't go to sleep (Render's free tier sleeps a service after ~15 idle
+# minutes). The face service runs inside the backend's container (see
+# Dockerfile.combined), so this one ping keeps both awake.
 #
 # Pings run 8:25-19:30 IST, Monday to Saturday, every 10 minutes (8:25, 8:35,
 # ... 19:25, then a last one at 19:30). GitHub cron runs in UTC and IST is
 # UTC+5:30, so that is 02:55-14:00 UTC, split over three cron lines because
 # the odd start and end can't be written as one hour range. Pinging only
-# in these hours, not around the clock, keeps two always-on services inside
-# Render's ~750 free instance hours a month (~620 used this way, counting
-# the ~15 idle minutes before Render sleeps a service after the last ping).
-#
-# Needs FACE_SERVICE_URL set as a repo secret (Settings → Secrets and
-# variables → Actions): https://discipline-broking-face-service.onrender.com
-# — without it the face service ping is skipped.
+# in these hours keeps the service well inside Render's ~750 free instance
+# hours a month (~310 used this way, counting the ~15 idle minutes before
+# Render sleeps a service after the last ping).
 #
 # Two honest caveats, not hidden: GitHub may delay a scheduled run by a few
 # minutes during high load elsewhere on their infrastructure, and GitHub
@@ -34,13 +30,6 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping face service health endpoint
-        run: |
-          if [ -z "${{ secrets.FACE_SERVICE_URL }}" ]; then
-            echo "FACE_SERVICE_URL secret isn't set yet — nothing to ping."
-            exit 0
-          fi
-          curl -sf -m 90 "${{ secrets.FACE_SERVICE_URL }}/health" && echo "face ok" || echo "face ping failed (service may be starting up, or genuinely down)"
       - name: Ping backend health endpoint
         run: |
           curl -sf -m 90 "https://discipline-broking-backend.onrender.com/health" && echo "backend ok" || echo "backend ping failed (service may be starting up, or genuinely down)"
